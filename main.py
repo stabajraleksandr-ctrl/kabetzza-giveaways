@@ -372,13 +372,75 @@ async def mine_cb(call: CallbackQuery):
             f"Участников: {count['n']}\n"
             f"Окончание: {finish} МСК\n"
             f"Статус: {g['status']}\n\n"
-            f"/end_{g['id']} — завершить вручную",
+            f"/end_{g['id']} — завершить вручную\n"
+            f"/delete_{g['id']} — удалить розыгрыш",
             parse_mode="HTML"
         )
     await call.answer()
 
 
 @router.message(F.text.regexp(r"^/end_\d+$"))
+
+@router.message(F.text.regexp(r"^/delete_\d+$"))
+async def delete_command(message: Message):
+    gid = int(message.text.split("_", 1)[1])
+    g = await db("SELECT * FROM giveaways WHERE id=?", (gid,), fetch=True, one=True)
+
+    if not g or (g["owner"] != message.from_user.id and message.from_user.id != ADMIN_ID):
+        await message.answer("Нет доступа к этому розыгрышу.")
+        return
+
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="🗑 Да, удалить", callback_data=f"gd:yes:{gid}"),
+            InlineKeyboardButton(text="❌ Отмена", callback_data=f"gd:no:{gid}")
+        ]
+    ])
+    await message.answer(
+        f"⚠️ Удалить розыгрыш #{gid} «{g['title']}»?\n"
+        "Будут удалены только данные этого розыгрыша.",
+        reply_markup=keyboard
+    )
+
+
+@router.callback_query(F.data.startswith("gd:"))
+async def delete_confirm(call: CallbackQuery):
+    _, action, raw_gid = call.data.split(":")
+    gid = int(raw_gid)
+    g = await db("SELECT * FROM giveaways WHERE id=?", (gid,), fetch=True, one=True)
+
+    if not g or (g["owner"] != call.from_user.id and call.from_user.id != ADMIN_ID):
+        await call.answer("Нет доступа.", show_alert=True)
+        return
+
+    if action == "no":
+        await call.message.edit_text("Удаление отменено.")
+        await call.answer()
+        return
+
+    post_deleted = True
+    if g["message_id"]:
+        try:
+            await bot.delete_message(g["channel"], g["message_id"])
+        except Exception as e:
+            post_deleted = False
+            print("Не удалось удалить пост:", e)
+
+    await db("DELETE FROM participants WHERE giveaway_id=?", (gid,))
+    await db("DELETE FROM winners WHERE giveaway_id=?", (gid,))
+    await db("DELETE FROM winner_drafts WHERE giveaway_id=?", (gid,))
+    await db("DELETE FROM giveaways WHERE id=?", (gid,))
+
+    if post_deleted:
+        await call.message.edit_text(f"✅ Розыгрыш #{gid} удалён.")
+    else:
+        await call.message.edit_text(
+            f"✅ Данные розыгрыша #{gid} удалены из базы.\n"
+            "⚠️ Пост в канале удалить не удалось."
+        )
+    await call.answer("Готово!")
+
+
 async def end_command(message: Message):
     gid = int(message.text.split("_", 1)[1])
     g = await db("SELECT * FROM giveaways WHERE id=?", (gid,), fetch=True, one=True)
@@ -434,7 +496,7 @@ async def finish_giveaway(gid, force=False):
     await db("UPDATE giveaways SET status='awaiting_winner' WHERE id=?", (gid,))
     try:
         await bot.send_message(
-            g["owner"],
+            ADMIN_ID,
             f"⏰ Розыгрыш #{gid} завершился!\\n"
             f"Приём заявок закрыт. Выбери победителей: /pick {gid}"
         )
