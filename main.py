@@ -1,7 +1,7 @@
+
 import asyncio
 import os
-import random
-from datetime import datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import aiosqlite
@@ -94,7 +94,6 @@ async def init_db():
     """)
 
 
-
 def main_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🎁 Создать розыгрыш", callback_data="create")],
@@ -121,6 +120,7 @@ def parse_finish(value):
 async def start(message: Message, state: FSMContext):
     await state.clear()
     args = message.text.split(maxsplit=1)
+
     if len(args) > 1 and args[1].startswith("join_"):
         try:
             gid = int(args[1][5:])
@@ -148,7 +148,8 @@ async def help_cb(call: CallbackQuery):
         "3. Укажи канал, где бот является администратором.\n"
         "4. Укажи число победителей и время окончания.\n"
         "5. Бот опубликует пост с кнопкой участия.\n\n"
-        "Для проверки подписки бот должен иметь доступ к участникам канала.",
+        "После окончания времени список участников придёт "
+        "администратору в личные сообщения. Победителей он выбирает вручную.",
         parse_mode="HTML"
     )
     await call.answer()
@@ -249,7 +250,9 @@ async def photo_step(message: Message, state: FSMContext):
 
     data = await state.get_data()
     try:
-        member = await bot.get_chat_member(data["channel"], (await bot.get_me()).id)
+        member = await bot.get_chat_member(
+            data["channel"], (await bot.get_me()).id
+        )
         if member.status not in ("administrator", "creator"):
             await message.answer("❌ Сначала сделай бота администратором канала.")
             await state.clear()
@@ -266,7 +269,10 @@ async def photo_step(message: Message, state: FSMContext):
             )
         )
 
-        finish_text = datetime.fromtimestamp(data["finish"], TZ).strftime("%d.%m.%Y %H:%M")
+        finish_text = datetime.fromtimestamp(
+            data["finish"], TZ
+        ).strftime("%d.%m.%Y %H:%M")
+
         text = (
             f"🎁 <b>{data['title']}</b>\n\n"
             f"🏆 Приз: {data['prize']}\n\n"
@@ -365,7 +371,10 @@ async def mine_cb(call: CallbackQuery):
             "SELECT COUNT(*) AS n FROM participants WHERE giveaway_id=?",
             (g["id"],), fetch=True, one=True
         )
-        finish = datetime.fromtimestamp(g["finish"], TZ).strftime("%d.%m.%Y %H:%M")
+        finish = datetime.fromtimestamp(
+            g["finish"], TZ
+        ).strftime("%d.%m.%Y %H:%M")
+
         await call.message.answer(
             f"🎁 <b>#{g['id']} {g['title']}</b>\n"
             f"Приз: {g['prize']}\n"
@@ -379,23 +388,35 @@ async def mine_cb(call: CallbackQuery):
     await call.answer()
 
 
-@router.message(F.text.regexp(r"^/end_\d+$"))
-
+# Удаление розыгрыша. Здесь только /delete_ID.
 @router.message(F.text.regexp(r"^/delete_\d+$"))
 async def delete_command(message: Message):
     gid = int(message.text.split("_", 1)[1])
-    g = await db("SELECT * FROM giveaways WHERE id=?", (gid,), fetch=True, one=True)
+    g = await db(
+        "SELECT * FROM giveaways WHERE id=?",
+        (gid,), fetch=True, one=True
+    )
 
-    if not g or (g["owner"] != message.from_user.id and message.from_user.id != ADMIN_ID):
+    if not g or (
+        g["owner"] != message.from_user.id
+        and message.from_user.id != ADMIN_ID
+    ):
         await message.answer("Нет доступа к этому розыгрышу.")
         return
 
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="🗑 Да, удалить", callback_data=f"gd:yes:{gid}"),
-            InlineKeyboardButton(text="❌ Отмена", callback_data=f"gd:no:{gid}")
+            InlineKeyboardButton(
+                text="🗑 Да, удалить",
+                callback_data=f"gd:yes:{gid}"
+            ),
+            InlineKeyboardButton(
+                text="❌ Отмена",
+                callback_data=f"gd:no:{gid}"
+            )
         ]
     ])
+
     await message.answer(
         f"⚠️ Удалить розыгрыш #{gid} «{g['title']}»?\n"
         "Будут удалены только данные этого розыгрыша.",
@@ -407,9 +428,16 @@ async def delete_command(message: Message):
 async def delete_confirm(call: CallbackQuery):
     _, action, raw_gid = call.data.split(":")
     gid = int(raw_gid)
-    g = await db("SELECT * FROM giveaways WHERE id=?", (gid,), fetch=True, one=True)
 
-    if not g or (g["owner"] != call.from_user.id and call.from_user.id != ADMIN_ID):
+    g = await db(
+        "SELECT * FROM giveaways WHERE id=?",
+        (gid,), fetch=True, one=True
+    )
+
+    if not g or (
+        g["owner"] != call.from_user.id
+        and call.from_user.id != ADMIN_ID
+    ):
         await call.answer("Нет доступа.", show_alert=True)
         return
 
@@ -438,36 +466,63 @@ async def delete_confirm(call: CallbackQuery):
             f"✅ Данные розыгрыша #{gid} удалены из базы.\n"
             "⚠️ Пост в канале удалить не удалось."
         )
+
     await call.answer("Готово!")
 
 
+# Ручное завершение. Команда /end_ID.
+@router.message(F.text.regexp(r"^/end_\d+$"))
 async def end_command(message: Message):
     gid = int(message.text.split("_", 1)[1])
-    g = await db("SELECT * FROM giveaways WHERE id=?", (gid,), fetch=True, one=True)
-    if not g or (g["owner"] != message.from_user.id and message.from_user.id != ADMIN_ID):
+    g = await db(
+        "SELECT * FROM giveaways WHERE id=?",
+        (gid,), fetch=True, one=True
+    )
+
+    if not g or (
+        g["owner"] != message.from_user.id
+        and message.from_user.id != ADMIN_ID
+    ):
         await message.answer("Нет доступа к этому розыгрышу.")
         return
+
     if g["status"] == "finished":
         await message.answer("Этот розыгрыш уже завершён.")
         return
+
+    if g["status"] == "awaiting_winner":
+        await show_candidates(ADMIN_ID, gid, 0)
+        await message.answer("Список участников уже отправлен администратору.")
+        return
+
     await finish_giveaway(gid, force=True)
     await message.answer(
-        f"✅ Приём заявок в розыгрыше #{gid} закрыт.\\n"
-        f"Теперь выбери победителей командой /pick {gid}"
+        f"✅ Приём заявок в розыгрыше #{gid} закрыт. "
+        "Список участников отправлен администратору."
     )
+
 
 @router.message(Command("pick"))
 async def pick_command(message: Message):
+    if message.from_user.id != ADMIN_ID or message.chat.type != "private":
+        await message.answer(
+            "Выбирать победителей может только администратор в личном чате."
+        )
+        return
+
     parts = (message.text or "").split()
     if len(parts) != 2 or not parts[1].isdigit():
         await message.answer("Использование: /pick ID")
         return
 
     gid = int(parts[1])
-    g = await db("SELECT * FROM giveaways WHERE id=?", (gid,), fetch=True, one=True)
+    g = await db(
+        "SELECT * FROM giveaways WHERE id=?",
+        (gid,), fetch=True, one=True
+    )
 
-    if not g or (g["owner"] != message.from_user.id and message.from_user.id != ADMIN_ID):
-        await message.answer("Нет доступа к этому розыгрышу.")
+    if not g:
+        await message.answer("Розыгрыш не найден.")
         return
 
     if g["status"] == "finished":
@@ -477,37 +532,63 @@ async def pick_command(message: Message):
     if g["status"] == "active":
         if g["finish"] > int(datetime.now(TZ).timestamp()):
             await message.answer(
-                "Розыгрыш ещё идёт. Сначала дождись окончания "
-                f"или заверши его командой /end_{gid}"
+                "Розыгрыш ещё идёт. Дождись окончания "
+                f"или заверши его командой /end_{gid}."
             )
             return
         await finish_giveaway(gid)
+        return
 
     await show_candidates(message, gid, 0)
 
+
 async def finish_giveaway(gid, force=False):
-    g = await db("SELECT * FROM giveaways WHERE id=?", (gid,), fetch=True, one=True)
+    g = await db(
+        "SELECT * FROM giveaways WHERE id=?",
+        (gid,), fetch=True, one=True
+    )
+
     if not g or g["status"] != "active":
         return
 
     if not force and g["finish"] > int(datetime.now(TZ).timestamp()):
         return
 
-    await db("UPDATE giveaways SET status='awaiting_winner' WHERE id=?", (gid,))
+    await db(
+        "UPDATE giveaways SET status='awaiting_winner' WHERE id=?",
+        (gid,)
+    )
+
     try:
         await bot.send_message(
             ADMIN_ID,
-            f"⏰ Розыгрыш #{gid} завершился!\\n"
-            f"Приём заявок закрыт. Выбери победителей: /pick {gid}"
+            f"⏰ Розыгрыш #{gid} завершился!\n"
+            "Приём заявок закрыт. Ниже список участников — "
+            "выбери победителей кнопками."
         )
+        await show_candidates(ADMIN_ID, gid, 0)
     except Exception as e:
-        print("Не удалось уведомить владельца:", e)
+        print("Не удалось отправить список администратору:", e)
 
 
-async def show_candidates(message: Message, gid: int, page: int = 0):
-    g = await db("SELECT * FROM giveaways WHERE id=?", (gid,), fetch=True, one=True)
+async def show_candidates(target, gid: int, page: int = 0):
+    chat_id = (
+        target.chat.id if isinstance(target, Message)
+        else int(target)
+    )
+
+    if chat_id != ADMIN_ID:
+        return
+
+    g = await db(
+        "SELECT * FROM giveaways WHERE id=?",
+        (gid,), fetch=True, one=True
+    )
+
     if not g or g["status"] != "awaiting_winner":
-        await message.answer("Этот розыгрыш пока нельзя завершить.")
+        await bot.send_message(
+            chat_id, "Этот розыгрыш пока нельзя завершить."
+        )
         return
 
     people = await db(
@@ -517,7 +598,10 @@ async def show_candidates(message: Message, gid: int, page: int = 0):
     )
 
     if not people:
-        await message.answer("В розыгрыше нет участников.")
+        await bot.send_message(
+            chat_id,
+            f"В розыгрыше #{gid} нет участников."
+        )
         return
 
     total_pages = max(1, (len(people) + 19) // 20)
@@ -536,6 +620,7 @@ async def show_candidates(message: Message, gid: int, page: int = 0):
             "@" + person["username"] if person["username"]
             else "ID " + str(uid)
         )
+
         rows.append([InlineKeyboardButton(
             text=label[:60],
             callback_data=f"wt:{gid}:{uid}:{page}"
@@ -544,15 +629,21 @@ async def show_candidates(message: Message, gid: int, page: int = 0):
     nav = []
     if page > 0:
         nav.append(InlineKeyboardButton(
-            text="⬅️", callback_data=f"ws:{gid}:{page-1}"
+            text="⬅️",
+            callback_data=f"ws:{gid}:{page-1}"
         ))
+
     nav.append(InlineKeyboardButton(
-        text=f"{page+1}/{total_pages}", callback_data="noop"
+        text=f"{page+1}/{total_pages}",
+        callback_data="noop"
     ))
+
     if page + 1 < total_pages:
         nav.append(InlineKeyboardButton(
-            text="➡️", callback_data=f"ws:{gid}:{page+1}"
+            text="➡️",
+            callback_data=f"ws:{gid}:{page+1}"
         ))
+
     rows.append(nav)
 
     if len(selected_ids) == g["winners_count"]:
@@ -561,10 +652,12 @@ async def show_candidates(message: Message, gid: int, page: int = 0):
             callback_data=f"wc:{gid}"
         )])
 
-    await message.answer(
-        f"🎁 <b>{g['title']}</b>\\n"
-        f"Выбери {g['winners_count']} победителей.\\n"
-        f"Отмечено: {len(selected_ids)}/{g['winners_count']}\\n"
+    await bot.send_message(
+        chat_id,
+        f"🎁 <b>{g['title']}</b>\n"
+        f"Розыгрыш #{gid}\n"
+        f"Выбери {g['winners_count']} победителей.\n"
+        f"Отмечено: {len(selected_ids)}/{g['winners_count']}\n"
         f"Участников: {len(people)}",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
         parse_mode="HTML"
@@ -572,159 +665,4 @@ async def show_candidates(message: Message, gid: int, page: int = 0):
 
 
 @router.callback_query(F.data == "noop")
-async def noop_cb(call: CallbackQuery):
-    await call.answer()
-
-
-@router.callback_query(F.data.startswith("ws:"))
-async def winner_page(call: CallbackQuery):
-    _, gid, page = call.data.split(":")
-    g = await db("SELECT * FROM giveaways WHERE id=?", (int(gid),), fetch=True, one=True)
-
-    if not g or (g["owner"] != call.from_user.id and call.from_user.id != ADMIN_ID):
-        await call.answer("Нет доступа.", show_alert=True)
-        return
-
-    await show_candidates(call.message, int(gid), int(page))
-    await call.answer()
-
-
-@router.callback_query(F.data.startswith("wt:"))
-async def winner_toggle(call: CallbackQuery):
-    _, gid, uid, page = call.data.split(":")
-    gid, uid, page = int(gid), int(uid), int(page)
-
-    g = await db("SELECT * FROM giveaways WHERE id=?", (gid,), fetch=True, one=True)
-    if not g or g["status"] != "awaiting_winner" or (
-        g["owner"] != call.from_user.id and call.from_user.id != ADMIN_ID
-    ):
-        await call.answer("Нет доступа или розыгрыш уже закрыт.", show_alert=True)
-        return
-
-    current = await db(
-        "SELECT * FROM winner_drafts WHERE giveaway_id=? AND user_id=?",
-        (gid, uid), fetch=True, one=True
-    )
-
-    if current:
-        await db(
-            "DELETE FROM winner_drafts WHERE giveaway_id=? AND user_id=?",
-            (gid, uid)
-        )
-        await call.answer("Участник убран.")
-    else:
-        count = await db(
-            "SELECT COUNT(*) AS n FROM winner_drafts WHERE giveaway_id=?",
-            (gid,), fetch=True, one=True
-        )
-        if count["n"] >= g["winners_count"]:
-            await call.answer(
-                "Количество победителей уже набрано. Сними одну отметку.",
-                show_alert=True
-            )
-            return
-
-        person = await db(
-            "SELECT user_id,username FROM participants "
-            "WHERE giveaway_id=? AND user_id=?",
-            (gid, uid), fetch=True, one=True
-        )
-        if not person:
-            await call.answer("Участник не найден.", show_alert=True)
-            return
-
-        await db(
-            "INSERT INTO winner_drafts(giveaway_id,user_id,username) VALUES(?,?,?)",
-            (gid, uid, person["username"])
-        )
-        await call.answer("Участник выбран.")
-
-    await show_candidates(call.message, gid, page)
-
-
-@router.callback_query(F.data.startswith("wc:"))
-async def winner_confirm(call: CallbackQuery):
-    gid = int(call.data.split(":")[1])
-    g = await db("SELECT * FROM giveaways WHERE id=?", (gid,), fetch=True, one=True)
-
-    if not g or g["status"] != "awaiting_winner" or (
-        g["owner"] != call.from_user.id and call.from_user.id != ADMIN_ID
-    ):
-        await call.answer("Нет доступа или розыгрыш уже завершён.", show_alert=True)
-        return
-
-    winners = await db(
-        "SELECT user_id,username FROM winner_drafts WHERE giveaway_id=?",
-        (gid,), fetch=True
-    )
-
-    if len(winners) != g["winners_count"]:
-        await call.answer(
-            f"Нужно выбрать ровно {g['winners_count']} победителей.",
-            show_alert=True
-        )
-        return
-
-    winner_text = "\\n".join(
-        f"🏆 @{w['username']}" if w["username"]
-        else f"🏆 ID: <code>{w['user_id']}</code>"
-        for w in winners
-    )
-
-    result = (
-        f"🏁 <b>Розыгрыш завершён!</b>\\n\\n"
-        f"🎁 {g['title']}\\n"
-        f"🏆 Приз: {g['prize']}\\n\\n"
-        f"<b>Победители:</b>\\n{winner_text}"
-    )
-
-    try:
-        await bot.send_message(g["channel"], result, parse_mode="HTML")
-        if g["message_id"]:
-            await bot.edit_message_reply_markup(
-                chat_id=g["channel"],
-                message_id=g["message_id"],
-                reply_markup=None
-            )
-    except Exception as e:
-        print("Ошибка публикации результата:", e)
-        await call.answer(
-            "Не удалось опубликовать результат. Проверь права бота в канале.",
-            show_alert=True
-        )
-        return
-
-    for w in winners:
-        await db(
-            "INSERT INTO winners(giveaway_id,user_id,username) VALUES(?,?,?)",
-            (gid, w["user_id"], w["username"])
-        )
-
-    await db("UPDATE giveaways SET status='finished' WHERE id=?", (gid,))
-    await db("DELETE FROM winner_drafts WHERE giveaway_id=?", (gid,))
-    await call.message.answer("✅ Победители подтверждены и опубликованы!")
-    await call.answer("Готово!")
-
-async def scheduler():
-    while True:
-        try:
-            rows = await db(
-                "SELECT id FROM giveaways WHERE status='active' AND finish<=?",
-                (int(datetime.now(TZ).timestamp()),), fetch=True
-            )
-            for row in rows:
-                await finish_giveaway(row["id"])
-        except Exception as e:
-            print("Ошибка планировщика:", e)
-        await asyncio.sleep(30)
-
-
-async def main():
-    await init_db()
-    asyncio.create_task(scheduler())
-    print("kabetzza Giveaways запущен")
-    await dp.start_polling(bot)
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
+async def noop_cb(call: CallbackQue
