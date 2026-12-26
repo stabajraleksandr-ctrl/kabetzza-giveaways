@@ -665,4 +665,216 @@ async def show_candidates(target, gid: int, page: int = 0):
 
 
 @router.callback_query(F.data == "noop")
-async def noop_cb(call: CallbackQue
+async def noop_cb(call: CallbackQuery):
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("ws:"))
+async def winner_page(call: CallbackQuery):
+    if call.from_user.id != ADMIN_ID or call.message.chat.type != "private":
+        await call.answer("Нет доступа.", show_alert=True)
+        return
+
+    try:
+        _, raw_gid, raw_page = call.data.split(":")
+        gid = int(raw_gid)
+        page = int(raw_page)
+    except (ValueError, TypeError):
+        await call.answer("Некорректные данные.", show_alert=True)
+        return
+
+    await call.answer()
+    await show_candidates(call.message, gid, page)
+
+
+@router.callback_query(F.data.startswith("wt:"))
+async def winner_toggle(call: CallbackQuery):
+    if call.from_user.id != ADMIN_ID or call.message.chat.type != "private":
+        await call.answer("Нет доступа.", show_alert=True)
+        return
+
+    try:
+        _, raw_gid, raw_uid, raw_page = call.data.split(":")
+        gid = int(raw_gid)
+        uid = int(raw_uid)
+        page = int(raw_page)
+    except (ValueError, TypeError):
+        await call.answer("Некорректные данные.", show_alert=True)
+        return
+
+    g = await db(
+        "SELECT * FROM giveaways WHERE id=? AND status='awaiting_winner'",
+        (gid,), fetch=True, one=True
+    )
+
+    if not g:
+        await call.answer("Розыгрыш уже недоступен.", show_alert=True)
+        return
+
+    participant = await db(
+        "SELECT user_id FROM participants WHERE giveaway_id=? AND user_id=?",
+        (gid, uid), fetch=True, one=True
+    )
+
+    if not participant:
+        await call.answer("Участник не найден.", show_alert=True)
+        return
+
+    selected = await db(
+        "SELECT user_id FROM winner_drafts WHERE giveaway_id=?",
+        (gid,), fetch=True
+    )
+    selected_ids = {row["user_id"] for row in selected}
+
+    if uid in selected_ids:
+        await db(
+            "DELETE FROM winner_drafts WHERE giveaway_id=? AND user_id=?",
+            (gid, uid)
+        )
+        await call.answer("Участник убран из победителей.")
+    else:
+        if len(selected_ids) >= g["winners_count"]:
+            await call.answer(
+                f"Можно выбрать только {g['winners_count']} победителей.",
+                show_alert=True
+            )
+            return
+
+        await db(
+            "INSERT OR IGNORE INTO winner_drafts(giveaway_id,user_id,username) "
+            "SELECT giveaway_id,user_id,username FROM participants "
+            "WHERE giveaway_id=? AND user_id=?",
+            (gid, uid)
+        )
+        await call.answer("Участник выбран.")
+
+    await show_candidates(call.message, gid, page)
+
+
+@router.callback_query(F.data.startswith("wc:"))
+async def winner_confirm(call: CallbackQuery):
+    if call.from_user.id != ADMIN_ID or call.message.chat.type != "private":
+        await call.answer("Нет доступа.", show_alert=True)
+        return
+
+    try:
+        gid = int(call.data.split(":")[1])
+    except (ValueError, IndexError):
+        await call.answer("Некорректные данные.", show_alert=True)
+        return
+
+    g = await db(
+        "SELECT * FROM giveaways WHERE id=? AND status='awaiting_winner'",
+        (gid,), fetch=True, one=True
+    )
+
+    if not g:
+        await call.answer("Этот розыгрыш уже завершён.", show_alert=True)
+        return
+
+    selected = await db(
+        "SELECT user_id, username FROM winner_drafts WHERE giveaway_id=?",
+        (gid,), fetch=True
+    )
+
+    if len(selected) != g["winners_count"]:
+        await call.answer(
+            f"Выбери ровно {g['winners_count']} победителей.",
+            show_alert=True
+        )
+        return
+
+    for winner in selected:
+        await db(
+            "INSERT INTO winners(giveaway_id,user_id,username) VALUES(?,?,?)",
+            (gid, winner["user_id"], winner["username"])
+        )
+
+    await db(
+        "UPDATE giveaways SET status='finished' WHERE id=?",
+        (gid,)
+    )
+
+    await db(
+        "DELETE FROM winner_drafts WHERE giveaway_id=?",
+        (gid,)
+    )
+
+    public_text = (
+        f"🎉 <b>Розыгрыш завершён!</b>\n\n"
+        f"🎁 {g['title']}\n"
+        f"🏆 Приз: {g['prize']}\n\n"
+        f"Победитель определён! Поздравляем!"
+    )
+
+    try:
+        if g["message_id"]:
+            if g["photo"]:
+                await bot.edit_message_caption(
+                    chat_id=g["channel"],
+                    message_id=g["message_id"],
+                    caption=public_text,
+                    parse_mode="HTML",
+                    reply_markup=None
+                )
+            else:
+                await bot.edit_message_text(
+                    chat_id=g["channel"],
+                    message_id=g["message_id"],
+                    text=public_text,
+                    parse_mode="HTML",
+                    reply_markup=None
+                )
+    except Exception as e:
+        print("Не удалось обновить пост в канале:", e)
+
+    await call.message.answer(
+        f"✅ Победители розыгрыша #{gid} сохранены!\n"
+        "В канале опубликовано нейтральное объявление без username и ID."
+    )
+
+    await call.message.edit_reply_markup(reply_markup=None)
+    await call.answer("Победители подтверждены!")
+
+
+async def scheduler():
+    while True:
+        try:
+            now = int(datetime.now(TZ).timestamp())
+
+            rows = await db(
+                "SELECT id FROM giveaways "
+                "WHERE status='active' AND finish<=?",
+                (now,), fetch=True
+            )
+
+            for row in rows:
+                await finish_giveaway(row["id"])
+
+        except Exception as e:
+            print("Ошибка автоматического завершения:", e)
+
+        await asyncio.sleep(20)
+
+
+async def main():
+    await init_db()
+
+    print("Бот kabetzza Giveaways запущен.")
+
+    scheduler_task = asyncio.create_task(scheduler())
+
+    try:
+        await dp.start_polling(bot)
+    finally:
+        scheduler_task.cancel()
+        try:
+            await scheduler_task
+        except asyncio.CancelledError:
+            pass
+
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
